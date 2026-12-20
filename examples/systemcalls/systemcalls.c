@@ -1,4 +1,11 @@
 #include "systemcalls.h"
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <sys/syslog.h>
+#include <sys/fcntl.h>
+
+
 
 /**
  * @param cmd the command to execute with system()
@@ -11,13 +18,43 @@ bool do_system(const char *cmd)
 {
 
 /*
- * TODO  add your code here
  *  Call the system() function with the command set in the cmd
  *   and return a boolean true if the system() call completed with success
  *   or false() if it returned a failure
 */
 
-    return true;
+    int ret_cmd;
+    bool ok = false;
+    
+    openlog("do_system", LOG_PID, LOG_USER);
+
+    ret_cmd = system(cmd);
+
+    if(cmd == NULL && ret_cmd != 0)
+    {
+        syslog(LOG_DEBUG, "cmd NULL, shell available");
+    }
+    else if (ret_cmd == 0)
+    {
+        syslog(LOG_DEBUG, "cmd launched and exited with code 0");
+        ok = true;
+    }
+
+    else if(ret_cmd == -1)
+    {
+        syslog(LOG_ERR, "child process could not be created/unable to retrieve its status");
+    }
+    else if(WIFEXITED(ret_cmd))
+    {
+        syslog(LOG_ERR, "cmd exit code: %d", WEXITSTATUS(ret_cmd));
+    }
+    else if(WIFSIGNALED(ret_cmd))
+    {
+        syslog(LOG_ERR, "cmd terminated by: %d", WTERMSIG(ret_cmd));
+    }
+
+    closelog();
+    return ok;
 }
 
 /**
@@ -59,9 +96,53 @@ bool do_exec(int count, ...)
  *
 */
 
+    openlog("do_exec", LOG_PID, LOG_USER);
+
+    pid_t child = fork();
+    int status;
+    bool ok = false;
+
+    if (child == -1)
+    {
+        syslog(LOG_ERR, "failed to fork");   
+    }
+    else if (child == 0)
+    {
+        execv(command[0], command);
+
+        //only reached if execv failed:
+        syslog(LOG_ERR, "execv failed");
+        _exit(EXIT_FAILURE);
+    }
+    else
+    {
+        syslog(LOG_DEBUG, "inside the parent, waiting...");
+
+        if(wait(&status) == -1)
+        {
+            syslog(LOG_ERR, "wait failed");
+        }
+        else if(WIFEXITED(status))
+        {
+            if (WEXITSTATUS(status) == 0)
+            {
+                syslog(LOG_DEBUG, "cmd exited succesfully");
+                ok = true;
+            }
+            else 
+            {
+                syslog(LOG_ERR, "cmd non-zero exit code: %d", WEXITSTATUS(status));
+            }
+        }
+        else if(WIFSIGNALED(status))
+        {
+            syslog(LOG_ERR, "cmd terminated by: %d", WTERMSIG(status));
+        }
+    }
+    closelog();
     va_end(args);
 
-    return true;
+    return ok;
 }
 
 /**
@@ -92,8 +173,70 @@ bool do_exec_redirect(const char *outputfile, int count, ...)
  *   The rest of the behaviour is same as do_exec()
  *
 */
+    openlog("do_exec_redorect", LOG_PID, LOG_USER);
+    int fd = open(outputfile, O_WRONLY | O_TRUNC | O_CREAT, 0644);
 
+    if (fd < 0)
+    {
+        syslog(LOG_ERR, " open failed");
+        closelog();
+        va_end(args);
+        return false;
+    }
+
+    pid_t child = fork();
+    int status;
+    bool ok = false;
+
+    if (child == -1)
+    {
+        syslog(LOG_ERR, "failed to fork");
+        close(fd);
+    }
+    else if (child == 0)
+    {
+        if (dup2(fd, STDOUT_FILENO) < 0)
+        {
+            syslog(LOG_ERR, "dup2 failed");
+            _exit(EXIT_FAILURE);
+        }
+        close(fd);
+
+        execv(command[0], command);
+
+        //only reached if execv failed:
+        syslog(LOG_ERR, "execv failed");
+        _exit(EXIT_FAILURE);
+    }
+    else
+    {
+        close(fd);
+
+        syslog(LOG_DEBUG, "inside the parent, waiting...");
+
+        if(wait(&status) == -1)
+        {
+            syslog(LOG_ERR, "wait failed");
+        }
+        else if(WIFEXITED(status))
+        {
+            if (WEXITSTATUS(status) == 0)
+            {
+                syslog(LOG_DEBUG, "cmd exited succesfully");
+                ok = true;
+            }
+            else 
+            {
+                syslog(LOG_ERR, "cmd non-zero exit code: %d", WEXITSTATUS(status));
+            }
+        }
+        else if(WIFSIGNALED(status))
+        {
+            syslog(LOG_ERR, "cmd terminated by: %d", WTERMSIG(status));
+        }
+    }
+    closelog();
     va_end(args);
 
-    return true;
+    return ok;
 }
